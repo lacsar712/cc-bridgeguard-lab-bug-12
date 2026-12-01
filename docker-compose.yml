@@ -1,4 +1,4 @@
-name: bridgeguard
+name: bridgeguard-bug-12
 services:
   app:
     build: .

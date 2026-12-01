@@ -38,7 +38,14 @@ def start_run(body: ReconcileBody, user=Depends(require_roles("admin"))):
             "WHERE i.bridge_id=? AND m.voucher_kind='official'",
             (body.bridge_id,),
         ).fetchone()["c"]
-        mismatch = abs(intents - mints)
+        # 铸后改锁额埋雷：正式凭证金额须与锁定正式金额一致，异额即账实漂移。
+        amount_drift = conn.execute(
+            "SELECT COUNT(*) c FROM mint_vouchers m JOIN lock_intents i ON i.id=m.intent_id "
+            "WHERE i.bridge_id=? AND m.voucher_kind='official' AND m.status='active' "
+            "AND m.minted_amount <> i.amount_wei",
+            (body.bridge_id,),
+        ).fetchone()["c"]
+        mismatch = abs(intents - mints) + int(amount_drift)
         cur = conn.execute(
             "INSERT INTO reconcile_runs(run_code,bridge_id,status,mismatch_count,started_at,finished_at,note)"
             " VALUES(?,?,?,?,?,?,?)",

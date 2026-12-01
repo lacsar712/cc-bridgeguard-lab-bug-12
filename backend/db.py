@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from models import DOMAIN, PRODUCT_NAME, SKELETON, SUB_DIRECTION, USERS
@@ -25,10 +27,22 @@ PRODUCT_META = {
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=10000")
     return conn
+
+
+# 铸赎写路径串行位：同进程内所有正式账写口共用一把可重入锁，
+# 保证「修链lock_amt_after_mint争用」的败方确定性零正式。
+_WRITE_LOCK = threading.RLock()
+
+
+@contextmanager
+def write_guard():
+    with _WRITE_LOCK:
+        yield
 
 
 SCHEMA = """
@@ -73,6 +87,8 @@ CREATE TABLE IF NOT EXISTS lock_intents(
   depositor TEXT NOT NULL,
   status TEXT NOT NULL,
   locked_at REAL,
+  amount_frozen_at REAL,
+  amount_frozen_ref TEXT NOT NULL DEFAULT '',
   dst_recipient TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT ''
 );
@@ -415,7 +431,97 @@ def seed(conn: sqlite3.Connection) -> None:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         seed(conn)
+        _backfill_amount_frozen(conn)
+        _install_guards(conn)
+
+
+# 只读戳一旦落盘即不可改回/清空，也不可绕过应用层改正式锁额（释册层护栏）。
+_AMOUNT_GUARD_TRIGGERS = (
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_lock_intents_amount_frozen_immutable
+    BEFORE UPDATE OF amount_frozen_at, amount_frozen_ref ON lock_intents
+    WHEN OLD.amount_frozen_at IS NOT NULL
+         AND (NEW.amount_frozen_at IS NULL OR NEW.amount_frozen_ref='')
+    BEGIN
+      SELECT RAISE(ABORT, '只读戳不可清除');
+    END;
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_lock_intents_amount_immutable
+    BEFORE UPDATE OF amount_wei ON lock_intents
+    WHEN OLD.amount_frozen_at IS NOT NULL AND NEW.amount_wei <> OLD.amount_wei
+    BEGIN
+      SELECT RAISE(ABORT, '铸后锁额只读: 正式金额不可改');
+    END;
+    """,
+)
+
+
+def _install_guards(conn: sqlite3.Connection) -> None:
+    for ddl in _AMOUNT_GUARD_TRIGGERS:
+        conn.execute(ddl)
+    conn.commit()
+
+
+# 加列迁移：老库（含已落盘 app.db）补只读戳两栏，不改既有正式金额。
+_MIGRATIONS = (
+    ("lock_intents", "amount_frozen_at", "ALTER TABLE lock_intents ADD COLUMN amount_frozen_at REAL"),
+    (
+        "lock_intents",
+        "amount_frozen_ref",
+        "ALTER TABLE lock_intents ADD COLUMN amount_frozen_ref TEXT NOT NULL DEFAULT ''",
+    ),
+)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, ddl in _MIGRATIONS:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(ddl)
+    conn.commit()
+
+
+def _backfill_amount_frozen(conn: sqlite3.Connection) -> None:
+    """铸后只读补齐：已铸/已赎/已释却无只读戳的老意图，按正式凭证补戳。
+
+    只补只读戳两栏与沿革，不触碰 amount_wei，正式锁额零改。
+    若完成过赎/释但无正式凭证，则落「埋雷未消」审计，不伪造 ref。
+    """
+    frozen_status = ("minting", "redeeming", "released")
+    rows = conn.execute(
+        "SELECT li.id, li.intent_code, li.status, li.amount_wei FROM lock_intents li "
+        "WHERE li.amount_frozen_at IS NULL AND ("
+        "  li.status IN (?,?,?) "
+        "  OR EXISTS (SELECT 1 FROM mint_vouchers m WHERE m.intent_id=li.id "
+        "             AND m.voucher_kind='official' AND m.status='active')"
+        ")",
+        frozen_status,
+    ).fetchall()
+    for row in rows:
+        voucher = conn.execute(
+            "SELECT voucher_code, minted_amount FROM mint_vouchers "
+            "WHERE intent_id=? AND voucher_kind='official' AND status='active' ORDER BY id LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        if voucher:
+            ref = voucher["voucher_code"]
+            reason = "回填只读戳(正式凭证)"
+            if voucher["minted_amount"] != row["amount_wei"]:
+                reason += ";金额异账=埋雷保留"
+        else:
+            ref = f"legacy:{row['intent_code']}"
+            reason = f"回填只读戳(无正式凭证 status={row['status']})=埋雷未消"
+        audit(conn, "system", "mint.amount_frozen.backfill", row["intent_code"], reason)
+        record_change(conn, "lock_intents", row["id"], "amount_frozen_ref", "", ref, "system")
+        conn.execute(
+            "UPDATE lock_intents SET amount_frozen_at=?, amount_frozen_ref=? WHERE id=?",
+            (time.time(), ref, row["id"]),
+        )
+    if rows:
+        conn.commit()
 
 
 def row_to_dict(row: sqlite3.Row | None):

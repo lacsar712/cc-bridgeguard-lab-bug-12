@@ -21,7 +21,7 @@ const BGReleasesView = {
       <details class="help-block">
         <summary>守卫台说明 · 原链释放</summary>
         <p>本页用于观测跨链铸赎守卫台中的原链释放数据。正式铸造凭证须先封存见证；赎回册回写须已开挑战期锁；原链释放在挑战满期且赎回册入账后方可执行。</p>
-        <p>影子草案路径仅供题面 H3 切口预留，不计入正式账口径。</p>
+        <p>锁额只读口径：释后仍只读，禁止释后改额。释放须复核锁定正式金额与正式凭证金额一致，异额即账实漂移，整笔拒放。</p>
         <ul>
           <li>域：其它垂类行业 / web3 跨链桥资产铸赎</li>
           <li>写路径互斥：正式拒写 vs 影子升正（须择一）</li>
@@ -29,18 +29,21 @@ const BGReleasesView = {
         </ul>
       </details>
       <p v-if="error" class="err">{{ error }}</p>
-      
-        <table class="data-table" v-if="filtered.length">
-          <thead><tr><th>ID</th><th>详情</th><th>状态</th></tr></thead>
-          <tbody>
-            <tr v-for="r in filtered" :key="r.id">
-              <td>{{ r.id }}</td>
-              <td class="mono">{{ JSON.stringify(r).slice(0,120) }}…</td>
-              <td>{{ r.status || r.voucher_kind || '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="hint">暂无记录</p>
+
+      <table class="data-table" v-if="filtered.length">
+        <thead><tr><th>ID</th><th>释放号</th><th>意图</th><th>状态</th><th>执行人</th></tr></thead>
+        <tbody>
+          <tr v-for="r in filtered" :key="r.id">
+            <td>{{ r.id }}</td>
+            <td class="mono">{{ r.release_code }}</td>
+            <td>#{{ r.intent_id }}</td>
+            <td><span class="badge">{{ r.status }}</span></td>
+            <td>{{ r.released_by || '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="hint">暂无记录</p>
+      <p class="hint">释放执行口对已只读锁额复核：正式凭证金额须等于锁定正式金额；只读戳随释放写回锁额正式栏。</p>
     </section>
   `,
       data() { return { rows: [], error: '', note: '' }; },

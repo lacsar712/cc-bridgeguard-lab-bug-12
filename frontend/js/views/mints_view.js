@@ -21,7 +21,7 @@ const BGMintsView = {
       <details class="help-block">
         <summary>守卫台说明 · 铸造凭证</summary>
         <p>本页用于观测跨链铸赎守卫台中的铸造凭证数据。正式铸造凭证须先封存见证；赎回册回写须已开挑战期锁；原链释放在挑战满期且赎回册入账后方可执行。</p>
-        <p>影子草案路径仅供题面 H3 切口预留，不计入正式账口径。</p>
+        <p>铸后改锁额埋雷：正式铸造后锁定正式金额即只读；同一意图仅一张正式凭证，双抢败方零正式；铸造金额须等于锁定正式金额，异额整笔拒铸。</p>
         <ul>
           <li>域：其它垂类行业 / web3 跨链桥资产铸赎</li>
           <li>写路径互斥：正式拒写 vs 影子升正（须择一）</li>
@@ -29,18 +29,21 @@ const BGMintsView = {
         </ul>
       </details>
       <p v-if="error" class="err">{{ error }}</p>
-      
-        <table class="data-table" v-if="filtered.length">
-          <thead><tr><th>ID</th><th>详情</th><th>状态</th></tr></thead>
-          <tbody>
-            <tr v-for="r in filtered" :key="r.id">
-              <td>{{ r.id }}</td>
-              <td class="mono">{{ JSON.stringify(r).slice(0,120) }}…</td>
-              <td>{{ r.status || r.voucher_kind || '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="hint">暂无记录</p>
+
+      <table class="data-table" v-if="filtered.length">
+        <thead><tr><th>ID</th><th>凭证号</th><th>类别</th><th>铸造金额</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr v-for="r in filtered" :key="r.id">
+            <td>{{ r.id }}</td>
+            <td class="mono">{{ r.voucher_code }}</td>
+            <td><span class="badge">{{ r.voucher_kind }}</span></td>
+            <td class="mono">{{ r.minted_amount }}</td>
+            <td>{{ r.status }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="hint">暂无记录</p>
+      <p class="hint">说明：铸造金额恒等于锁定正式金额；铸后锁额只读戳写回锁定意图正式栏（amount_frozen_ref = 本凭证号）。</p>
     </section>
   `,
       data() { return { rows: [], error: '', note: '' }; },

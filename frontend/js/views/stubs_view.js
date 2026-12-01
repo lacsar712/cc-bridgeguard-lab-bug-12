@@ -21,18 +21,24 @@ const BGStubsView = {
       <details class="help-block">
         <summary>守卫台说明 · 空桩模块</summary>
         <p>本页用于观测跨链铸赎守卫台中的空桩模块数据。正式铸造凭证须先封存见证；赎回册回写须已开挑战期锁；原链释放在挑战满期且赎回册入账后方可执行。</p>
-        <p>影子草案路径仅供题面 H3 切口预留，不计入正式账口径。</p>
+        <p>合规筛查赎账门禁：铸后改锁额须整笔拒写，禁止以闪烁灯/滑杆代开锁；合规筛查桥为空桩（501），不得冒充赎账门禁放行。</p>
         <ul>
           <li>域：其它垂类行业 / web3 跨链桥资产铸赎</li>
           <li>写路径互斥：正式拒写 vs 影子升正（须择一）</li>
-          <li>空桩：终局性预言机桥、合规筛查桥返回 501</li>
+          <li>空桩：终局性预言机桥、合规筛查桥返回 501（空桩不得冒充门禁）</li>
         </ul>
       </details>
       <p v-if="error" class="err">{{ error }}</p>
-      
+
+      <ul class="dense">
         <li v-for="s in filtered" :key="s.key">
-          {{ s.title }} — <button @click="ping(s.key)">探测</button> {{ note }}
+          <span class="badge stub">{{ s.title }}</span>
+          <span class="mono">{{ s.path }}</span>
+          <button type="button" @click="ping(s.key)">探测</button>
+          <span class="hint">{{ note }}</span>
         </li>
+      </ul>
+      <p class="hint">说明：合规筛查赎账门禁由正式写路径把关（锁额只读、异额整笔拒写/拒放）；空桩探测应恒为 HTTP 501，不得以假绿放行。</p>
     </section>
   `,
       async mounted() { await this.load(); },

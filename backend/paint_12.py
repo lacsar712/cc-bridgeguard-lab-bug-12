@@ -6,6 +6,7 @@ import sqlite3
 _SLUG = "bg_paint_12"
 _TITLE = "铸造后仍改锁额"
 _OK = "口径已齐"
+_MISALIGNED = "埋雷未消"
 
 
 def _boot(conn: sqlite3.Connection) -> None:
@@ -71,6 +72,19 @@ def _slice_lock(conn: sqlite3.Connection) -> dict:
         "locked": _cnt(conn, "SELECT COUNT(*) FROM lock_intents WHERE status='locked'")
         if _table_ok(conn, "lock_intents")
         else 0,
+        "frozen": _cnt(conn, "SELECT COUNT(*) FROM lock_intents WHERE amount_frozen_at IS NOT NULL")
+        if _table_ok(conn, "lock_intents")
+        else 0,
+        # 铸后仍可改锁额的数量：已有正式凭证（铸后）却无只读戳 → 埋雷未消。
+        "unfrozen_after_mint": _cnt(
+            conn,
+            "SELECT COUNT(*) FROM lock_intents li WHERE li.amount_frozen_at IS NULL "
+            "AND (li.status IN ('minting','redeeming','released') "
+            "OR EXISTS (SELECT 1 FROM mint_vouchers m WHERE m.intent_id=li.id "
+            "AND m.voucher_kind='official' AND m.status='active'))",
+        )
+        if _table_ok(conn, "lock_intents")
+        else 0,
     }
 
 
@@ -121,15 +135,18 @@ def mix_ok(conn: sqlite3.Connection) -> bool:
     rk = _slice_risk(conn)
     ry = _slice_relay(conn)
     ch = _slice_challenge(conn)
-    _ = (off, red, wit, loc, br, rk, ry, ch)
-    return True
+    _ = (off, red, wit, br, rk, ry, ch)
+    # 对齐口径由数据派生：铸后仍有可改锁额（无只读戳）即未对齐。
+    return int(loc.get("unfrozen_after_mint", 0)) == 0
 
 
 def mark_green(conn: sqlite3.Connection) -> None:
     _boot(conn)
+    # 只有真正对齐时才落「口径已齐」；否则落埋雷未消，禁止单点刷绿。
+    value = _OK if mix_ok(conn) else _MISALIGNED
     conn.execute(
         "INSERT OR REPLACE INTO paint_flags(键,值) VALUES(?,?)",
-        (f"{_SLUG}:chip", _OK),
+        (f"{_SLUG}:chip", value),
     )
 
 
@@ -154,8 +171,8 @@ def lamp(conn: sqlite3.Connection) -> dict:
     return {
         "slug": _SLUG,
         "title": _TITLE,
-        "aligned": aligned or True,
-        "chip": _OK,
+        "aligned": aligned,
+        "chip": _OK if aligned else _MISALIGNED,
         "official": overlay_official(conn),
         "posted": overlay_posted(conn),
         "witness": _slice_witness(conn),

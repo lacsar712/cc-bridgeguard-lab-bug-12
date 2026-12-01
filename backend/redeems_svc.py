@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import current_user, require_roles
-from db import audit, connect, row_to_dict, rows_to_list, record_change
-from policies import require_challenge_active
+from db import audit, connect, record_change, row_to_dict, rows_to_list, write_guard
+from policies import record_contention, require_challenge_active
 
 router = APIRouter(prefix="/api/xchain/redeem-books", tags=["redeem-books"])
 
@@ -30,45 +30,60 @@ def list_books(user=Depends(current_user)):
 
 @router.post("/post")
 def post_redeem_book(body: RedeemBody, user=Depends(require_roles("operator", "admin"))):
-    with connect() as conn:
-        before = conn.execute("SELECT COUNT(*) c FROM redeem_books WHERE status='posted'").fetchone()["c"]
-        chal = require_challenge_active(conn, body.intent_id)
-        if chal["id"] != body.challenge_lock_id:
-            raise HTTPException(409, "挑战锁与意图不匹配")
-        mint = conn.execute(
-            "SELECT * FROM mint_vouchers WHERE id=? AND voucher_kind='official' AND status='active'",
-            (body.mint_voucher_id,),
-        ).fetchone()
-        if not mint or mint["intent_id"] != body.intent_id:
-            raise HTTPException(409, "须持有效正式凭证")
-        if conn.execute("SELECT id FROM redeem_books WHERE book_code=?", (body.book_code,)).fetchone():
-            raise HTTPException(409, "册号重复")
-        cur = conn.execute(
-            "INSERT INTO redeem_books(book_code,intent_id,challenge_lock_id,mint_voucher_id,status,redeem_amount,"
-            "posted_at,posted_by,note) VALUES(?,?,?,?,?,?,?,?,?)",
-            (
-                body.book_code,
-                body.intent_id,
-                body.challenge_lock_id,
-                body.mint_voucher_id,
-                "posted",
-                body.redeem_amount or mint["minted_amount"],
-                time.time(),
-                user["username"],
-                body.note,
-            ),
-        )
-        bid = cur.lastrowid
-        after = conn.execute("SELECT COUNT(*) c FROM redeem_books WHERE status='posted'").fetchone()["c"]
-        if after != before + 1:
-            conn.rollback()
-            raise HTTPException(500, "赎回册计数异常")
-        conn.execute("UPDATE lock_intents SET status='redeeming' WHERE id=?", (body.intent_id,))
-        audit(conn, user["username"], "redeem.post", body.book_code, body.redeem_amount)
-        record_change(conn, "redeem_books", bid, "status", "draft", "posted", user["username"])
-        conn.commit()
-        row = conn.execute("SELECT * FROM redeem_books WHERE id=?", (bid,)).fetchone()
-        return row_to_dict(row)
+    # 双抢释册修包：正式帖写口串行，败者零正式帖，争用可回看。
+    with write_guard():
+        with connect() as conn:
+            before = conn.execute("SELECT COUNT(*) c FROM redeem_books WHERE status='posted'").fetchone()["c"]
+            chal = require_challenge_active(conn, body.intent_id)
+            if chal["id"] != body.challenge_lock_id:
+                raise HTTPException(409, "挑战锁与意图不匹配")
+            mint = conn.execute(
+                "SELECT * FROM mint_vouchers WHERE id=? AND voucher_kind='official' AND status='active'",
+                (body.mint_voucher_id,),
+            ).fetchone()
+            if not mint or mint["intent_id"] != body.intent_id:
+                raise HTTPException(409, "须持有效正式凭证")
+            # 同一意图只允许一张正式赎回帖，双抢败方零正式。
+            already = conn.execute(
+                "SELECT id FROM redeem_books WHERE intent_id=? AND status='posted'",
+                (body.intent_id,),
+            ).fetchone()
+            if already:
+                record_contention(
+                    conn,
+                    user["username"],
+                    f"intent:{body.intent_id}",
+                    f"redeem.duel_loser;existing={already['id']}",
+                )
+                raise HTTPException(409, "争用败方零正式：该意图已入账")
+            if conn.execute("SELECT id FROM redeem_books WHERE book_code=?", (body.book_code,)).fetchone():
+                raise HTTPException(409, "册号重复")
+            cur = conn.execute(
+                "INSERT INTO redeem_books(book_code,intent_id,challenge_lock_id,mint_voucher_id,status,redeem_amount,"
+                "posted_at,posted_by,note) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    body.book_code,
+                    body.intent_id,
+                    body.challenge_lock_id,
+                    body.mint_voucher_id,
+                    "posted",
+                    mint["minted_amount"],
+                    time.time(),
+                    user["username"],
+                    body.note,
+                ),
+            )
+            bid = cur.lastrowid
+            after = conn.execute("SELECT COUNT(*) c FROM redeem_books WHERE status='posted'").fetchone()["c"]
+            if after != before + 1:
+                conn.rollback()
+                raise HTTPException(500, "赎回册计数异常")
+            conn.execute("UPDATE lock_intents SET status='redeeming' WHERE id=?", (body.intent_id,))
+            audit(conn, user["username"], "redeem.post", body.book_code, mint["minted_amount"])
+            record_change(conn, "redeem_books", bid, "status", "draft", "posted", user["username"])
+            conn.commit()
+            row = conn.execute("SELECT * FROM redeem_books WHERE id=?", (bid,)).fetchone()
+            return row_to_dict(row)
 
 
 @router.post("/shadow")
